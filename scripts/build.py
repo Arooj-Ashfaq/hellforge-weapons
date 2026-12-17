@@ -135,6 +135,53 @@ def join(name, objs, pivot=(0, 0, 0)):
     bpy.ops.object.shade_auto_smooth(angle=math.radians(35))
     return o
 
+def sculpt(objs, mat, voxel=0.0045, disp=0.006, tris=2600):
+    """Fuse rough blocks into one organic bone piece: remesh, pit, then decimate."""
+    o = join_raw(objs)
+    md = o.modifiers.new("remesh", "REMESH"); md.mode = "VOXEL"; md.voxel_size = voxel
+    md = o.modifiers.new("smooth", "SMOOTH"); md.factor = 0.6; md.iterations = 6
+    tx = bpy.data.textures.new("pits", "CLOUDS"); tx.noise_scale = 0.028; tx.noise_depth = 3
+    md = o.modifiers.new("disp", "DISPLACE"); md.texture = tx; md.strength = disp; md.mid_level = 0.5
+    dg = bpy.context.evaluated_depsgraph_get()
+    n = len(o.evaluated_get(dg).to_mesh().polygons)*2
+    md = o.modifiers.new("dec", "DECIMATE"); md.ratio = min(1, tris/max(n, 1))
+    return o
+
+def join_raw(objs):
+    dg = bpy.context.evaluated_depsgraph_get()
+    for o in objs:
+        me = bpy.data.meshes.new_from_object(o.evaluated_get(dg)); o.modifiers.clear(); o.data = me
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objs: o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.join()
+    return objs[0]
+
+def rivets(pts, y, mat, r=0.0075):
+    return [cyl((x, s*(y-0.004), z), (x, s*(y+0.006), z), r, mat, r2=r*0.6, seg=8, bevel=0)
+            for s in (-1, 1) for x, z in pts]
+
+def trim(pts, y, mat, r=0.0045):
+    """Raised bronze edging along a side outline, both sides."""
+    return [cyl((a[0], s*y, a[1]), (b[0], s*y, b[1]), r, mat, seg=6, bevel=0)
+            for s in (-1, 1) for a, b in zip(pts, pts[1:]+pts[:1])]
+
+def runes(x0, z, y, n, h, mat):
+    """Hand-designed demon sigils, coordinates in units of glyph height."""
+    ring = [(0.32*math.cos(i*math.tau/10), 0.32*math.sin(i*math.tau/10)) for i in range(11)]
+    glyphs = [[[(-.3,.4),(.3,.4),(0,-.1),(-.3,.4)], [(0,-.1),(0,-.5)]],            # fanged eye
+              [ring, [(0,.5),(0,-.5)]],                                            # pierced ring
+              [[(-.3,.5),(-.2,.05),(.2,.05),(.3,.5)], [(0,.5),(0,-.5)]],           # trident
+              [[(-.3,-.5),(0,.5),(.3,-.5)], [(-.3,-.05),(.3,-.05)], [(0,-.2),(0,-.5)]]]
+    out = []
+    for k in range(n):
+        cx = x0 + k*h*0.9
+        for line in glyphs[k % len(glyphs)]:
+            for s in (-1, 1):
+                out += [cyl((cx+a[0]*h, s*y, z+a[1]*h), (cx+c[0]*h, s*y, z+c[1]*h), h*0.06, mat, seg=6, bevel=0)
+                        for a, c in zip(line, line[1:])]
+    return out
+
 def socket(name, loc, parent):
     e = bpy.data.objects.new("SOCKET_"+name, None); e.empty_display_size = 0.03
     bpy.context.scene.collection.objects.link(e)
@@ -147,6 +194,7 @@ def reset():
         steel=material("WornSteel", (0.32,0.29,0.26), (0.16,0.11,0.08), 1.0, 0.32, 0.3, seed=2),
         bone=material("Bone", (0.62,0.52,0.35), (0.27,0.17,0.09), 0.0, 0.55, 0.8, scale=8, seed=3),
         flesh=material("HellHide", (0.22,0.025,0.02), (0.06,0.008,0.01), 0.0, 0.48, 1.6, scale=16, seed=4),
+        bronze=material("Bronze", (0.42,0.22,0.07), (0.12,0.075,0.035), 1.0, 0.36, 0.4, seed=5),
         fire=emissive("Hellfire", (1.0, 0.09, 0.002), 2.2))
 
 def teeth(x0, x1, z, y, n, h, m, z1=None):
@@ -187,17 +235,26 @@ def smg():
     for a in range(6):
         t = a/6*math.tau+math.pi/6; dy, dz = 0.05*math.cos(t), 0.05*math.sin(t)
         o.append(cyl((0.25,dy,0.10+dz),(0.44,dy,0.10+dz),0.009,I,seg=8))
-    # maw muzzle
-    o += [prism([(0.43,0.11),(0.55,0.125),(0.57,0.155),(0.50,0.185),(0.43,0.17)], 0.105, B),
-          prism([(0.43,0.09),(0.53,0.055),(0.55,0.03),(0.47,0.02),(0.43,0.04)], 0.090, B),
+    # sculpted maw muzzle
+    up = [prism([(0.43,0.11),(0.55,0.125),(0.575,0.15),(0.50,0.18),(0.43,0.17)], 0.098, B, bevel=0.018),
+          cyl((0.548,0,0.148),(0.585,0,0.135),0.022,B)]
+    for q in (-1,1):
+        up.append(tube([(0.56,q*0.02,0.162),(0.50,q*0.05,0.181),(0.44,q*0.05,0.176)],0.012,0.019,B))
+        up.append(tube([(0.54,q*0.04,0.128),(0.49,q*0.053,0.132),(0.43,q*0.046,0.12)],0.010,0.016,B))
+    o += [sculpt(up, B), sculpt([prism([(0.43,0.09),(0.53,0.058),(0.56,0.038),(0.47,0.02),(0.43,0.04)], 0.082, B, bevel=0.014)]
+          + [tube([(0.555,q*0.015,0.045),(0.49,q*0.042,0.045),(0.43,q*0.045,0.07)],0.010,0.016,B) for q in (-1,1)], B, tris=1400),
           cyl((0.43,0,0.10),(0.50,0,0.10),0.044,I), cyl((0.498,0,0.10),(0.503,0,0.10),0.030,G)]
+    o += rivets([(-0.14,0.04),(0.0,0.035),(0.14,0.035),(0.215,0.14),(-0.10,0.16),(0.17,0.16)], 0.05, m["bronze"])
+    o += trim([(-0.16,0.02),(0.20,0.02),(0.23,0.06),(0.23,0.15),(0.17,0.175),(-0.12,0.175),(-0.16,0.13)], 0.049, m["bronze"])
+    o += runes(-0.04, 0.124, 0.061, 5, 0.022, G)
+    for x in (0.252,0.438):
+        o.append(cyl((x,0,0.10),(x+0.012,0,0.10),0.064,m["bronze"]))
     o += teeth(0.455,0.545,0.12,0.042,4,-0.032,B) + teeth(0.46,0.525,0.062,0.036,3,0.028,B)
     for s in (-1,1):
         o += [prism([(0.465,0.148),(0.51,0.156),(0.505,0.168),(0.47,0.165)], 0.006, G, y=s*0.054, bevel=0),
               tube([(0.47,s*0.04,0.172),(0.40,s*0.085,0.215),(0.30,s*0.10,0.215),(0.23,s*0.085,0.175)],0.022,0.002,B,ridges=0.06),
               tube([(0.20,s*0.055,0.04),(0.08,s*0.064,0.03),(-0.05,s*0.064,0.07),(-0.14,s*0.052,0.13)],0.014,0.009,F,ridges=0.12),
-              prism([(-0.075,0.09),(0.12,0.09),(0.165,0.125),(0.11,0.15),(-0.07,0.145)], 0.012, S, y=s*0.052),
-              prism([(-0.05,0.112),(0.09,0.108),(0.135,0.124),(0.085,0.128),(-0.045,0.124)], 0.004, G, y=s*0.059, bevel=0)]
+              prism([(-0.075,0.09),(0.12,0.09),(0.165,0.125),(0.11,0.15),(-0.07,0.145)], 0.012, S, y=s*0.052)]
         for x in (-0.135,0.195):
             o.append(cyl((x,s*0.045,0.10),(x,s*0.062,0.10),0.014,S,seg=8))
     # stock
@@ -236,17 +293,28 @@ def launcher():
     o += [cyl((0.30,0,C),(0.56,0,C),0.072,I), cyl((0.30,0,0.055),(0.54,0,0.055),0.034,S)]
     for x in (0.34,0.41,0.48):
         o += [cyl((x,0,C),(x+0.022,0,C),0.092,S), cyl((x+0.038,0,C),(x+0.048,0,C),0.0735,G,bevel=0)]
-    # demon head muzzle
-    o += [prism([(0.53,0.19),(0.68,0.215),(0.72,0.255),(0.66,0.285),(0.60,0.30),(0.53,0.27)], 0.19, B, bevel=0.018),
-          prism([(0.53,0.13),(0.66,0.075),(0.70,0.04),(0.60,0.025),(0.53,0.06)], 0.165, B, bevel=0.016),
+    # sculpted demon head muzzle
+    up = [prism([(0.53,0.19),(0.68,0.215),(0.72,0.25),(0.66,0.278),(0.60,0.29),(0.53,0.265)], 0.175, B, bevel=0.03),
+          cyl((0.695,0,0.248),(0.74,0,0.228),0.035,B)]
+    for q in (-1,1):
+        up.append(tube([(0.71,q*0.03,0.265),(0.65,q*0.085,0.291),(0.55,q*0.095,0.285)],0.018,0.034,B))
+        up.append(tube([(0.68,q*0.075,0.222),(0.61,q*0.095,0.228),(0.54,q*0.085,0.205)],0.016,0.030,B))
+    low = [prism([(0.53,0.13),(0.66,0.078),(0.70,0.045),(0.60,0.028),(0.53,0.062)], 0.15, B, bevel=0.028)]
+    low += [tube([(0.695,q*0.02,0.055),(0.62,q*0.075,0.06),(0.535,q*0.082,0.11)],0.018,0.030,B) for q in (-1,1)]
+    o += [sculpt(up, B, 0.006, 0.010, 3600), sculpt(low, B, 0.006, 0.009, 2200),
           cyl((0.54,0,C),(0.625,0,C),0.068,I), cyl((0.622,0,C),(0.628,0,C),0.048,G,bevel=0)]
+    br = m["bronze"]
+    o += trim([(-0.17,0.0),(0.02,0.0),(0.02,0.215),(-0.11,0.215),(-0.17,0.16)], 0.0615, br, 0.006)
+    o += rivets([(0.268,0.025),(0.30,0.025),(0.275,0.215),(0.31,0.21),(0.29,0.12)], 0.074, br, 0.010)
+    o += rivets([(-0.148,0.025),(-0.005,0.025),(-0.005,0.19),(-0.148,0.145)], 0.0625, br, 0.009)
+    for x in (0.302,0.535):
+        o.append(cyl((x,0,C),(x+0.018,0,C),0.096,br,seg=32))
     o += teeth(0.565,0.675,0.205,0.078,4,-0.055,B,z1=0.221) + teeth(0.565,0.655,0.11,0.068,4,0.045,B,z1=0.073)
     for s in (-1,1):
         o += [prism([(0.595,0.247),(0.66,0.252),(0.65,0.272),(0.60,0.268)], 0.008, G, y=s*0.096, bevel=0),
               tube([(0.60,s*0.07,0.285),(0.50,s*0.14,0.33),(0.38,s*0.165,0.27),(0.40,s*0.15,0.17),(0.50,s*0.145,0.17)],0.040,0.003,B,ridges=0.07,samples=40),
               tube([(0.30,s*0.055,0.05),(0.16,s*0.09,0.015),(0.02,s*0.085,0.02),(-0.10,s*0.066,0.09)],0.019,0.015,F,ridges=0.12),
-              prism([(-0.14,0.055),(-0.025,0.055),(0.0,0.10),(-0.03,0.175),(-0.13,0.165)], 0.014, S, y=s*0.066),
-              prism([(-0.115,0.10),(-0.045,0.085),(-0.02,0.11),(-0.06,0.108),(-0.07,0.14)], 0.004, G, y=s*0.074, bevel=0)]
+              prism([(-0.14,0.055),(-0.025,0.055),(0.0,0.10),(-0.03,0.175),(-0.13,0.165)], 0.014, S, y=s*0.066)]
     # foregrip and stock
     o += [tube([(0.43,0,0.03),(0.41,0,-0.06),(0.38,0,-0.14)],0.035,0.030,F,ridges=0.09),
           spike((0.38,0,-0.135),(0.35,0,-0.205),0.030,B),
@@ -255,6 +323,7 @@ def launcher():
           prism([(-0.43,0.185),(-0.36,0.165),(-0.35,-0.01),(-0.40,-0.07),(-0.445,0.0)], 0.095, I, bevel=0.016)]
     for s in (-1,1):
         o.append(spike((-0.425,s*0.025,0.17),(-0.47,s*0.04,0.245),0.022,B))
+    o += runes(-0.125, 0.12, 0.075, 4, 0.032, G)
     body = join("SM_Launcher_Body", o)
     # six-shot drum, axis along X
     cz = 0.11; d = [cyl((0.035,0,cz),(0.235,0,cz),0.105,I,seg=36,bevel=0.01),
@@ -265,6 +334,8 @@ def launcher():
               cyl((0.016,y*0.07,cz+z*0.07),(0.254,y*0.07,cz+z*0.07),0.017,G,seg=12,bevel=0)]
         u = t+math.pi/6; y, z = math.cos(u), math.sin(u)
         d.append(tube([(0.07,y*0.104,cz+z*0.104),(0.135,y*0.112,cz+z*0.112),(0.20,y*0.104,cz+z*0.104)],0.007,0.007,F,seg=8,ridges=0.2))
+    for x in (0.055,0.215):
+        d.append(cyl((x-0.004,0,cz),(x+0.004,0,cz),0.118,m["bronze"],seg=36))
     drum = join("SM_Launcher_Drum", d, (0.135,0,cz))
     trig = trigger(m, "SM_Launcher_Trigger")
     for p in (drum, trig): p.parent = body
@@ -276,13 +347,13 @@ def render(name):
     sc.render.engine = "CYCLES"; sc.cycles.samples = 32; sc.cycles.use_denoising = True
     sc.render.resolution_x, sc.render.resolution_y = 1400, 850
     w = bpy.data.worlds.new("w"); sc.world = w; w.use_nodes = True
-    bg = w.node_tree.nodes["Background"]; bg.inputs[0].default_value = (0.09,0.075,0.07,1)
+    bg = w.node_tree.nodes["Background"]; bg.inputs[0].default_value = (0.16,0.14,0.13,1)
     def look(o, t): o.rotation_euler = (V(t)-o.location).to_track_quat("-Z","Y").to_euler()
     pts = [o.matrix_world @ V(c) for o in sc.objects if o.type == "MESH" for c in o.bound_box]
     mid = V([(min(p[i] for p in pts)+max(p[i] for p in pts))/2 for i in range(3)])
     size = max(p.x for p in pts)-min(p.x for p in pts)
     for loc, e, col in (((1,-1.5,1.4),45,(1,0.92,0.82)), ((-1.3,-0.8,0.3),18,(0.55,0.7,1)), ((0.2,1.2,1),40,(1,0.35,0.15)), ((0,-0.3,2),15,(1,1,1))):
-        l = bpy.data.lights.new("l","AREA"); l.energy = e; l.color = col; l.size = 0.8
+        l = bpy.data.lights.new("l","AREA"); l.energy = e*1.7; l.color = col; l.size = 0.8
         o = bpy.data.objects.new("Preview_Light", l); sc.collection.objects.link(o); o.location = V(loc); look(o, mid)
     cam = bpy.data.cameras.new("cam"); c = bpy.data.objects.new("Preview_Camera", cam)
     sc.collection.objects.link(c); sc.camera = c; cam.lens = 70
